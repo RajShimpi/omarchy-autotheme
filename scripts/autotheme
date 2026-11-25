@@ -3,16 +3,55 @@
 #   autotheme tick       (run every minute by Service.qml)
 #   autotheme wallpaper  pick a new wallpaper now
 #   autotheme dark       switch to the configured dark theme now
-# Settings: ~/.config/omarchy/autotheme.json. Any dark theme you pick by hand
-# stays; a light theme is switched back to the configured dark theme. The
-# daily wallpaper is chosen from the backgrounds of every dark theme.
+# Settings: ~/.config/omarchy/autotheme.json. Nothing happens until you create
+# that file. Any dark theme you pick by hand stays; a light theme is switched
+# back to the configured dark theme. The daily wallpaper is chosen from the
+# backgrounds of every dark theme.
 set -uo pipefail
 CONF="$HOME/.config/omarchy/autotheme.json"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/autotheme"
-mkdir -p "$STATE"
-[[ -f $CONF ]] || exit 0
+SYSTEM_THEMES="${OMARCHY_PATH:-/usr/share/omarchy}/themes"
+USER_THEMES="$HOME/.config/omarchy/themes"
 
-get() { jq -r ".$1 // empty" "$CONF"; }
+# Keep our own files owner-only, also those written by older versions or by
+# your editor. Only the mode changes, never the content.
+private() {
+  local path mode
+  for path; do
+    [[ -e $path && -O $path ]] || continue
+    mode=$(stat -Lc %a -- "$path") || continue
+    [[ $mode == *00 ]] || chmod go= -- "$path"
+  done
+}
+
+secure() {
+  private "$CONF"
+  if [[ -d $STATE && ! -L $STATE ]]; then
+    private "$STATE" "$STATE/wallpaper-date" "$STATE/warned-date"
+  fi
+}
+
+# Write one line to a state file. The umask stays in the subshell, so the files
+# that "omarchy theme set" creates are not affected.
+save() {
+  (
+    umask 077
+    mkdir -p "$STATE" && printf '%s\n' "$2" >"$STATE/$1"
+  )
+}
+
+# The value of a settings key as text. "false" is a value, not a missing key.
+get() { jq -r --arg key "$1" '.[$key] | if . == null then empty else tostring end' "$CONF" 2>/dev/null; }
+
+slug_of() { tr '[:upper:] ' '[:lower:]-' <<<"$1"; }
+
+# Report a settings problem once a day, not once a minute.
+warn() {
+  echo "autotheme: $1" >&2
+  [[ $(cat "$STATE/warned-date" 2>/dev/null) == "$(date +%F)" ]] && return
+  omarchy-notification-send -g 󰏘 "Auto theme: $1" "Fix it in ~/.config/omarchy/autotheme.json"
+  save warned-date "$(date +%F)"
+}
 
 # A theme dir is dark when its colors.toml background has low luminance.
 is_dark() {
@@ -22,52 +61,61 @@ is_dark() {
   (( (299 * 16#${hex:0:2} + 587 * 16#${hex:2:2} + 114 * 16#${hex:4:2}) / 1000 < 128 ))
 }
 
+# Succeeds only when the theme was actually changed.
 set_dark() {
   local theme
   theme=$(get theme)
-  [[ -z $theme ]] && return
-  if ! omarchy theme list 2>/dev/null | grep -qxF "$theme"; then
-    omarchy-notification-send -g 󰏘 "Auto theme: no theme named \"$theme\"" "Fix it in ~/.config/omarchy/autotheme.json"
-    return
+  [[ -z $theme ]] && return 1
+  if ! omarchy theme list 2>/dev/null | grep -qixF -e "$theme" -e "${theme//-/ }"; then
+    warn "no theme named \"$theme\""
+    return 1
   fi
-  [[ $(omarchy theme current 2>/dev/null) == "$theme" ]] ||
-    omarchy theme set "$theme" >/dev/null 2>&1
+  [[ $(slug_of "$(omarchy theme current 2>/dev/null)") == "$(slug_of "$theme")" ]] && return 1
+  omarchy theme set "$theme" >/dev/null 2>&1
 }
 
 new_wallpaper() {
-  local current pick
-  current=$(readlink -f "$HOME/.config/omarchy/current/background" 2>/dev/null)
+  local current pick dir
+  current=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null)
   pick=$(
-    for d in /usr/share/omarchy/themes/*/ "$HOME"/.config/omarchy/themes/*/; do
-      is_dark "$d" && find "$d/backgrounds" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null
-    done | grep -vxF "${current:-/none}" | shuf -n1
+    for dir in "$SYSTEM_THEMES"/*/ "$USER_THEMES"/*/; do
+      dir=${dir%/}
+      is_dark "$dir" && find "$dir/backgrounds" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null
+    done | grep -vxF -e "${current:-/none}" | shuf -n1
   )
   [[ -n $pick ]] && omarchy theme bg set "$pick" >/dev/null 2>&1
 }
 
+secure
+[[ -f $CONF ]] || exit 0
+if ! jq -e 'type == "object"' "$CONF" >/dev/null 2>&1; then
+  warn "the settings file is not a valid JSON object"
+  exit 1
+fi
+
 case "${1:-tick}" in
+  tick) ;;
   dark) set_dark; exit 0 ;;
-  wallpaper) new_wallpaper; exit 0 ;;
+  wallpaper) new_wallpaper; exit ;;
+  *) echo "usage: autotheme [tick|wallpaper|dark]" >&2; exit 2 ;;
 esac
 
 [[ $(get enabled) == false ]] && exit 0
 
 # Keep a dark theme: if the current one is light, switch to the configured one.
-# Theme dirs use the slug ("Wallhaven Gw1q87" -> wallhaven-gw1q87). If the
-# colors can't be found, leave the theme alone rather than guess.
-current=$(omarchy theme current 2>/dev/null)
-slug=$(tr '[:upper:] ' '[:lower:]-' <<<"$current")
+# Theme dirs use the slug ("Tokyo Night" -> tokyo-night). If the colors can't
+# be found, leave the theme alone rather than guess.
+slug=$(slug_of "$(omarchy theme current 2>/dev/null)")
 current_dir=""
-for d in "$HOME/.config/omarchy/themes/$slug" "/usr/share/omarchy/themes/$slug"; do
-  [[ -f $d/colors.toml ]] && { current_dir=$d; break; }
+for dir in "$USER_THEMES/$slug" "$SYSTEM_THEMES/$slug"; do
+  [[ -f $dir/colors.toml ]] && { current_dir=$dir; break; }
 done
-if [[ -n $current_dir ]] && ! is_dark "$current_dir" && [[ $current != "$(get theme)" ]]; then
-  set_dark
-  omarchy-notification-send -g 󰖔 "Dark theme — $(get theme)" "Light themes are switched off in ~/.config/omarchy/autotheme.json"
+if [[ -n $current_dir ]] && ! is_dark "$current_dir" && set_dark; then
+  omarchy-notification-send -g 󰖔 "Dark theme: $(get theme)" "Light themes are switched off in ~/.config/omarchy/autotheme.json"
 fi
 
 today=$(date +%F)
 if [[ $(get dailyWallpaper) != false && $(cat "$STATE/wallpaper-date" 2>/dev/null) != "$today" ]]; then
-  new_wallpaper
-  echo "$today" >"$STATE/wallpaper-date"
+  new_wallpaper && save wallpaper-date "$today"
 fi
+exit 0

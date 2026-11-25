@@ -2,10 +2,13 @@
   "schemaVersion": 1,
   "id": "techspawn.autotheme",
   "name": "Auto Theme",
-  "version": "1.1.0",
-  "author": "Techspawn",
+  "version": "1.2.0",
+  "author": "Raj Shimpi",
   "license": "MIT",
-  "description": "Always a dark theme, and a new wallpaper every day from the dark themes. Settings in ~/.config/omarchy/autotheme.json.",
+  "description": "Keeps a dark theme: switches a light theme back to your chosen one, and sets a new wallpaper every day from the dark themes. Does nothing until you create ~/.config/omarchy/autotheme.json.",
+  "repository": "https://github.com/RajShimpi/omarchy-autotheme",
   "kinds": ["service"],
-  "entryPoints": { "service": "Service.qml" }
+  "entryPoints": {
+    "service": "Service.qml"
+  }
 }
