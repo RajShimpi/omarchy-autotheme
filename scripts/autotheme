@@ -1,0 +1,73 @@
+#!/bin/bash
+# Dark theme only + a new wallpaper every day for Omarchy.
+#   autotheme tick       (run every minute by Service.qml)
+#   autotheme wallpaper  pick a new wallpaper now
+#   autotheme dark       switch to the configured dark theme now
+# Settings: ~/.config/omarchy/autotheme.json. Any dark theme you pick by hand
+# stays; a light theme is switched back to the configured dark theme. The
+# daily wallpaper is chosen from the backgrounds of every dark theme.
+set -uo pipefail
+CONF="$HOME/.config/omarchy/autotheme.json"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/autotheme"
+mkdir -p "$STATE"
+[[ -f $CONF ]] || exit 0
+
+get() { jq -r ".$1 // empty" "$CONF"; }
+
+# A theme dir is dark when its colors.toml background has low luminance.
+is_dark() {
+  local hex
+  hex=$(grep -m1 -E '^background *=' "$1/colors.toml" 2>/dev/null | grep -oE '[0-9A-Fa-f]{6}')
+  [[ -z $hex ]] && return 1
+  (( (299 * 16#${hex:0:2} + 587 * 16#${hex:2:2} + 114 * 16#${hex:4:2}) / 1000 < 128 ))
+}
+
+set_dark() {
+  local theme
+  theme=$(get theme)
+  [[ -z $theme ]] && return
+  if ! omarchy theme list 2>/dev/null | grep -qxF "$theme"; then
+    omarchy-notification-send -g 󰏘 "Auto theme: no theme named \"$theme\"" "Fix it in ~/.config/omarchy/autotheme.json"
+    return
+  fi
+  [[ $(omarchy theme current 2>/dev/null) == "$theme" ]] ||
+    omarchy theme set "$theme" >/dev/null 2>&1
+}
+
+new_wallpaper() {
+  local current pick
+  current=$(readlink -f "$HOME/.config/omarchy/current/background" 2>/dev/null)
+  pick=$(
+    for d in /usr/share/omarchy/themes/*/ "$HOME"/.config/omarchy/themes/*/; do
+      is_dark "$d" && find "$d/backgrounds" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null
+    done | grep -vxF "${current:-/none}" | shuf -n1
+  )
+  [[ -n $pick ]] && omarchy theme bg set "$pick" >/dev/null 2>&1
+}
+
+case "${1:-tick}" in
+  dark) set_dark; exit 0 ;;
+  wallpaper) new_wallpaper; exit 0 ;;
+esac
+
+[[ $(get enabled) == false ]] && exit 0
+
+# Keep a dark theme: if the current one is light, switch to the configured one.
+# Theme dirs use the slug ("Wallhaven Gw1q87" -> wallhaven-gw1q87). If the
+# colors can't be found, leave the theme alone rather than guess.
+current=$(omarchy theme current 2>/dev/null)
+slug=$(tr '[:upper:] ' '[:lower:]-' <<<"$current")
+current_dir=""
+for d in "$HOME/.config/omarchy/themes/$slug" "/usr/share/omarchy/themes/$slug"; do
+  [[ -f $d/colors.toml ]] && { current_dir=$d; break; }
+done
+if [[ -n $current_dir ]] && ! is_dark "$current_dir" && [[ $current != "$(get theme)" ]]; then
+  set_dark
+  omarchy-notification-send -g 󰖔 "Dark theme — $(get theme)" "Light themes are switched off in ~/.config/omarchy/autotheme.json"
+fi
+
+today=$(date +%F)
+if [[ $(get dailyWallpaper) != false && $(cat "$STATE/wallpaper-date" 2>/dev/null) != "$today" ]]; then
+  new_wallpaper
+  echo "$today" >"$STATE/wallpaper-date"
+fi

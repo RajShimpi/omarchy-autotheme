@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "techspawn.autotheme",
+  "name": "Auto Theme",
+  "version": "1.1.0",
+  "author": "Techspawn",
+  "license": "MIT",
+  "description": "Always a dark theme, and a new wallpaper every day from the dark themes. Settings in ~/.config/omarchy/autotheme.json.",
+  "kinds": ["service"],
+  "entryPoints": { "service": "Service.qml" }
+}
