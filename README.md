@@ -3,7 +3,7 @@
 Keeps your Omarchy desktop dark and gives it a new wallpaper every day. It is a
 background service: no bar widget and no panel.
 
-Plugin id: `techspawn.autotheme`
+Plugin id: `rajshimpi.autotheme`
 
 ## What it does
 
@@ -48,6 +48,19 @@ JSON
 If that file is already there, the command refuses to replace it: edit it
 instead.
 
+## Upgrading from 1.2.2 or older
+
+Up to version 1.2.2 the plugin id was `techspawn.autotheme`. Updating does not rename
+an installed copy, so remove the old one and install again with the command
+above:
+
+```bash
+omarchy plugin remove techspawn.autotheme
+```
+
+Key bindings, scripts and `omarchy bar` commands that name the old id need the
+new one.
+
 ## Settings
 
 | Key | Default | Meaning |
@@ -63,7 +76,7 @@ notification at most once a day.
 ## Command line
 
 ```bash
-cd ~/.config/omarchy/plugins/techspawn.autotheme
+cd ~/.config/omarchy/plugins/rajshimpi.autotheme
 scripts/autotheme wallpaper   # pick another wallpaper now
 scripts/autotheme dark        # switch to the configured theme now
 ```
@@ -73,7 +86,7 @@ Both need the settings file, and work even with `"enabled": false`.
 ## Remove
 
 ```bash
-omarchy plugin remove techspawn.autotheme
+omarchy plugin remove rajshimpi.autotheme
 ```
 
 The theme and wallpaper stay as they are. To delete the settings and state too:
