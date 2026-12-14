@@ -11,9 +11,10 @@ Once a minute, as long as `~/.config/omarchy/autotheme.json` exists:
 
 - **Dark theme only.** If the current theme is light, it switches to the theme
   named in the settings and sends a notification. A dark theme you pick by hand
-  stays. A theme counts as dark when the `background` colour in its
-  `colors.toml` has low luminance; a theme whose colours cannot be read is left
-  alone.
+  stays. A theme counts as dark or light by the luminance of the `background`
+  colour in its `colors.toml` (a six or eight digit hex colour). A theme whose
+  background cannot be read is neither: it is left alone, and its backgrounds
+  are not used.
 - **A new wallpaper every day.** Once a day it picks a random background from
   the `backgrounds/` folders of all dark themes (the ones that ship with Omarchy
   and the ones in `~/.config/omarchy/themes`), skipping the one on screen, and
@@ -25,11 +26,11 @@ allow it to change your theme and wallpaper.
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/RajShimpi/omarchy-autotheme
-omarchy plugin enable techspawn.autotheme
+omarchy plugin add https://github.com/RajShimpi/omarchy-autotheme --enable
 ```
 
-Then create the settings file with the dark theme you want (`omarchy theme list`
+That is the whole install. The service starts, and does nothing yet. To switch
+it on, create the settings file with the dark theme you want (`omarchy theme list`
 shows the names):
 
 ```bash
@@ -55,8 +56,9 @@ instead.
 | `theme` | none | The theme to switch to when the current one is light. Without it the theme is never changed. Choose a dark one. |
 | `dailyWallpaper` | `true` | `false` leaves the wallpaper alone. |
 
-A settings file that is not a JSON object, or a theme name that does not exist,
-is reported by a notification at most once a day.
+A settings file that is not a JSON object, or a theme name that does not exist
+or is not made of letters, digits, spaces, `.`, `_` and `-`, is reported by a
+notification at most once a day.
 
 ## Command line
 
@@ -85,8 +87,8 @@ rm -rf ~/.local/state/omarchy/autotheme
 
 | Path | Access |
 | --- | --- |
-| `~/.config/omarchy/autotheme.json` | Read. Never written; group and other permissions are removed from it. |
-| `~/.local/state/omarchy/autotheme/` | The dates of the last wallpaper change and of the last problem report. Owner-only (folder 0700, files 0600). Follows `XDG_STATE_HOME` if set. |
+| `~/.config/omarchy/autotheme.json` | Read. Never written; group and other permissions are removed from it, unless it is a symlink, which is left as it is. |
+| `~/.local/state/omarchy/autotheme/` | The dates of the last wallpaper change and of the last problem report. Owner-only (folder 0700, files 0600). Follows `XDG_STATE_HOME` if set. If this folder cannot be written, the wallpaper is left alone and nothing is reported. |
 | `/usr/share/omarchy/themes/`, `~/.config/omarchy/themes/` | Read: theme colours and backgrounds. |
 | `~/.local/state/omarchy/current/background` | Read: the wallpaper on screen. |
 

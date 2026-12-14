@@ -18,8 +18,8 @@ USER_THEMES="$HOME/.config/omarchy/themes"
 private() {
   local path mode
   for path; do
-    [[ -e $path && -O $path ]] || continue
-    mode=$(stat -Lc %a -- "$path") || continue
+    [[ -e $path && ! -L $path && -O $path ]] || continue
+    mode=$(stat -c %a -- "$path") || continue
     [[ $mode == *00 ]] || chmod go= -- "$path"
   done
 }
@@ -49,24 +49,44 @@ slug_of() { tr '[:upper:] ' '[:lower:]-' <<<"$1"; }
 warn() {
   echo "autotheme: $1" >&2
   [[ $(cat "$STATE/warned-date" 2>/dev/null) == "$(date +%F)" ]] && return
+  # Remember the report first: if the date can't be saved, stay quiet rather
+  # than repeat the notification every minute.
+  save warned-date "$(date +%F)" 2>/dev/null || return
   omarchy-notification-send -g 󰏘 "Auto theme: $1" "Fix it in ~/.config/omarchy/autotheme.json"
-  save warned-date "$(date +%F)"
 }
 
-# A theme dir is dark when its colors.toml background has low luminance.
-is_dark() {
-  local hex
-  hex=$(grep -m1 -E '^background *=' "$1/colors.toml" 2>/dev/null | grep -oE '[0-9A-Fa-f]{6}')
-  [[ -z $hex ]] && return 1
-  (( (299 * 16#${hex:0:2} + 587 * 16#${hex:2:2} + 114 * 16#${hex:4:2}) / 1000 < 128 ))
+# Prints "dark" or "light" from the luminance of the background colour in the
+# theme dir's colors.toml, and nothing when that colour can't be read. A theme
+# that prints nothing is neither: it is not switched away from, and its
+# backgrounds are not used.
+shade_of() {
+  local line hex
+  local colour='^background[[:space:]]*=[[:space:]]*["'\'']?#?([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?["'\'']?[[:space:]]*(#.*)?$'
+  line=$(grep -m1 -E '^background[[:space:]]*=' "$1/colors.toml" 2>/dev/null) || return 0
+  [[ ${line%$'\r'} =~ $colour ]] || return 0
+  hex=${BASH_REMATCH[1]}
+  if (( (299 * 16#${hex:0:2} + 587 * 16#${hex:2:2} + 114 * 16#${hex:4:2}) / 1000 < 128 )); then
+    echo dark
+  else
+    echo light
+  fi
 }
+is_dark() { [[ $(shade_of "$1") == dark ]]; }
+is_light() { [[ $(shade_of "$1") == light ]]; }
 
 # Succeeds only when the theme was actually changed.
 set_dark() {
-  local theme
+  local theme themes
+  local name='^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$'
   theme=$(get theme)
   [[ -z $theme ]] && return 1
-  if ! omarchy theme list 2>/dev/null | grep -qixF -e "$theme" -e "${theme//-/ }"; then
+  # The name is shown in a notification, so take only what a theme name is made of.
+  if [[ ! $theme =~ $name ]]; then
+    warn "the theme name is not valid"
+    return 1
+  fi
+  themes=$(omarchy theme list 2>/dev/null) || return 1
+  if ! grep -qixF -e "$theme" -e "${theme//-/ }" <<<"$themes"; then
     warn "no theme named \"$theme\""
     return 1
   fi
@@ -80,7 +100,9 @@ new_wallpaper() {
   pick=$(
     for dir in "$SYSTEM_THEMES"/*/ "$USER_THEMES"/*/; do
       dir=${dir%/}
-      is_dark "$dir" && find "$dir/backgrounds" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null
+      # One path per line, so a name with a line break in it is skipped.
+      [[ $dir == *$'\n'* ]] && continue
+      is_dark "$dir" && find "$dir/backgrounds" -maxdepth 1 -type f ! -name $'*\n*' \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null
     done | grep -vxF -e "${current:-/none}" | shuf -n1
   )
   [[ -n $pick ]] && omarchy theme bg set "$pick" >/dev/null 2>&1
@@ -110,12 +132,16 @@ current_dir=""
 for dir in "$USER_THEMES/$slug" "$SYSTEM_THEMES/$slug"; do
   [[ -f $dir/colors.toml ]] && { current_dir=$dir; break; }
 done
-if [[ -n $current_dir ]] && ! is_dark "$current_dir" && set_dark; then
+if [[ -n $current_dir ]] && is_light "$current_dir" && set_dark; then
   omarchy-notification-send -g 󰖔 "Dark theme: $(get theme)" "Light themes are switched off in ~/.config/omarchy/autotheme.json"
 fi
 
 today=$(date +%F)
 if [[ $(get dailyWallpaper) != false && $(cat "$STATE/wallpaper-date" 2>/dev/null) != "$today" ]]; then
-  new_wallpaper && save wallpaper-date "$today"
+  # The date is saved first: if it can't be, the wallpaper is left alone rather
+  # than changed again every minute. A change that fails is tried again.
+  if save wallpaper-date "$today" 2>/dev/null; then
+    new_wallpaper || rm -f -- "$STATE/wallpaper-date"
+  fi
 fi
 exit 0
