@@ -87,8 +87,8 @@ rm -rf ~/.local/state/omarchy/autotheme
 
 | Path | Access |
 | --- | --- |
-| `~/.config/omarchy/autotheme.json` | Read. Never written; group and other permissions are removed from it, unless it is a symlink, which is left as it is. |
-| `~/.local/state/omarchy/autotheme/` | The dates of the last wallpaper change and of the last problem report. Owner-only (folder 0700, files 0600). Follows `XDG_STATE_HOME` if set. If this folder cannot be written, the wallpaper is left alone and nothing is reported. |
+| `~/.config/omarchy/autotheme.json` | Read, up to 64 KiB (a larger file is reported and ignored). Never written; group and other permissions are removed from it, unless it is a symlink, which is left as it is. |
+| `~/.local/state/omarchy/autotheme/` | The dates of the last wallpaper change and of the last problem report. Owner-only (folder 0700, files 0600). Follows `XDG_STATE_HOME` if set. Used only when it is a real folder of yours, not a symlink. Each date is written to a new file that is renamed into place, so an existing entry is replaced and never opened: one that is a symlink can't send the write somewhere else. If the folder cannot be used, the wallpaper is left alone and nothing is reported. |
 | `/usr/share/omarchy/themes/`, `~/.config/omarchy/themes/` | Read: theme colours and backgrounds. |
 | `~/.local/state/omarchy/current/background` | Read: the wallpaper on screen. |
 

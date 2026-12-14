@@ -13,8 +13,15 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/autotheme"
 SYSTEM_THEMES="${OMARCHY_PATH:-/usr/share/omarchy}/themes"
 USER_THEMES="$HOME/.config/omarchy/themes"
 
+# Limits on what is read: the settings file, one theme's colors.toml, and the
+# number of backgrounds considered. Nothing larger is ever loaded.
+MAX_CONF=65536
+MAX_COLORS=65536
+MAX_BACKGROUNDS=5000
+
 # Keep our own files owner-only, also those written by older versions or by
-# your editor. Only the mode changes, never the content.
+# your editor. Only the mode changes, never the content. A symlink is not
+# followed: the file it points to is left as it is.
 private() {
   local path mode
   for path; do
@@ -24,35 +31,56 @@ private() {
   done
 }
 
+# The state directory is used only when it is a real directory of yours: not a
+# symlink, and not somebody else's.
+state_ok() { [[ -d $STATE && ! -L $STATE && -O $STATE ]]; }
+
 secure() {
   private "$CONF"
-  if [[ -d $STATE && ! -L $STATE ]]; then
-    private "$STATE" "$STATE/wallpaper-date" "$STATE/warned-date"
-  fi
+  state_ok && private "$STATE" "$STATE/wallpaper-date" "$STATE/warned-date"
 }
 
-# Write one line to a state file. The umask stays in the subshell, so the files
-# that "omarchy theme set" creates are not affected.
+# The line saved in a state file, or nothing. A state file that is a symlink is
+# not read.
+stamp() {
+  local file=$STATE/$1
+  state_ok && [[ -f $file && ! -L $file ]] || return 0
+  head -c 64 -- "$file" 2>/dev/null | head -n 1
+}
+
+# Save one line in a state file. The line goes to a new owner-only file in the
+# state directory, which is then renamed into place: an existing entry is
+# replaced, never opened, so one that is a symlink can't send the write
+# somewhere else. The umask stays in the subshell, so the files that
+# "omarchy theme set" creates are not affected.
 save() {
   (
     umask 077
-    mkdir -p "$STATE" && printf '%s\n' "$2" >"$STATE/$1"
-  )
+    [[ -e $STATE || -L $STATE ]] || mkdir -p -- "$STATE" || exit 1
+    state_ok || exit 1
+    tmp=$(mktemp -- "$STATE/.$1.XXXXXX") || exit 1
+    if printf '%s\n' "$2" >"$tmp" && mv -fT -- "$tmp" "$STATE/$1"; then exit 0; fi
+    rm -f -- "$tmp"
+    exit 1
+  ) 2>/dev/null
 }
 
+# Forget a state file. Removes the entry itself, never what a symlink points to.
+forget() { state_ok && rm -f -- "$STATE/$1"; }
+
 # The value of a settings key as text. "false" is a value, not a missing key.
-get() { jq -r --arg key "$1" '.[$key] | if . == null then empty else tostring end' "$CONF" 2>/dev/null; }
+get() { jq -r --arg key "$1" '.[$key] | if . == null then empty else tostring end' <<<"$SETTINGS" 2>/dev/null; }
 
 slug_of() { tr '[:upper:] ' '[:lower:]-' <<<"$1"; }
 
 # Report a settings problem once a day, not once a minute.
 warn() {
   echo "autotheme: $1" >&2
-  [[ $(cat "$STATE/warned-date" 2>/dev/null) == "$(date +%F)" ]] && return
+  [[ $(stamp warned-date) == "$(date +%F)" ]] && return
   # Remember the report first: if the date can't be saved, stay quiet rather
   # than repeat the notification every minute.
-  save warned-date "$(date +%F)" 2>/dev/null || return
-  omarchy-notification-send -g 󰏘 "Auto theme: $1" "Fix it in ~/.config/omarchy/autotheme.json"
+  save warned-date "$(date +%F)" || return
+  timeout 10 omarchy-notification-send -g 󰏘 "Auto theme: $1" "Fix it in ~/.config/omarchy/autotheme.json"
 }
 
 # Prints "dark" or "light" from the luminance of the background colour in the
@@ -60,9 +88,11 @@ warn() {
 # that prints nothing is neither: it is not switched away from, and its
 # backgrounds are not used.
 shade_of() {
-  local line hex
+  local text line hex
   local colour='^background[[:space:]]*=[[:space:]]*["'\'']?#?([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?["'\'']?[[:space:]]*(#.*)?$'
-  line=$(grep -m1 -E '^background[[:space:]]*=' "$1/colors.toml" 2>/dev/null) || return 0
+  [[ -f $1/colors.toml ]] || return 0
+  text=$(head -c "$MAX_COLORS" -- "$1/colors.toml" 2>/dev/null | tr -d '\0') || return 0
+  line=$(grep -m1 -E '^background[[:space:]]*=' <<<"$text") || return 0
   [[ ${line%$'\r'} =~ $colour ]] || return 0
   hex=${BASH_REMATCH[1]}
   if (( (299 * 16#${hex:0:2} + 587 * 16#${hex:2:2} + 114 * 16#${hex:4:2}) / 1000 < 128 )); then
@@ -85,13 +115,13 @@ set_dark() {
     warn "the theme name is not valid"
     return 1
   fi
-  themes=$(omarchy theme list 2>/dev/null) || return 1
+  themes=$(timeout 10 omarchy theme list 2>/dev/null) || return 1
   if ! grep -qixF -e "$theme" -e "${theme//-/ }" <<<"$themes"; then
     warn "no theme named \"$theme\""
     return 1
   fi
-  [[ $(slug_of "$(omarchy theme current 2>/dev/null)") == "$(slug_of "$theme")" ]] && return 1
-  omarchy theme set "$theme" >/dev/null 2>&1
+  [[ $(slug_of "$(timeout 10 omarchy theme current 2>/dev/null)") == "$(slug_of "$theme")" ]] && return 1
+  timeout 60 omarchy theme set "$theme" >/dev/null 2>&1
 }
 
 new_wallpaper() {
@@ -103,14 +133,22 @@ new_wallpaper() {
       # One path per line, so a name with a line break in it is skipped.
       [[ $dir == *$'\n'* ]] && continue
       is_dark "$dir" && find "$dir/backgrounds" -maxdepth 1 -type f ! -name $'*\n*' \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) 2>/dev/null
-    done | grep -vxF -e "${current:-/none}" | shuf -n1
+    done | head -n "$MAX_BACKGROUNDS" | grep -vxF -e "${current:-/none}" | shuf -n1
   )
-  [[ -n $pick ]] && omarchy theme bg set "$pick" >/dev/null 2>&1
+  [[ -n $pick ]] && timeout 60 omarchy theme bg set "$pick" >/dev/null 2>&1
 }
 
 secure
 [[ -f $CONF ]] || exit 0
-if ! jq -e 'type == "object"' "$CONF" >/dev/null 2>&1; then
+
+# The settings are read once, and no more than MAX_CONF bytes of them.
+SETTINGS=$(head -c $((MAX_CONF + 1)) -- "$CONF" 2>/dev/null | tr -d '\0')
+if (( $(printf '%s' "$SETTINGS" | wc -c) > MAX_CONF )); then
+  SETTINGS=""
+  warn "the settings file is too large"
+  exit 1
+fi
+if ! jq -e 'type == "object"' <<<"$SETTINGS" >/dev/null 2>&1; then
   warn "the settings file is not a valid JSON object"
   exit 1
 fi
@@ -127,21 +165,23 @@ esac
 # Keep a dark theme: if the current one is light, switch to the configured one.
 # Theme dirs use the slug ("Tokyo Night" -> tokyo-night). If the colors can't
 # be found, leave the theme alone rather than guess.
-slug=$(slug_of "$(omarchy theme current 2>/dev/null)")
+slug=$(slug_of "$(timeout 10 omarchy theme current 2>/dev/null)")
 current_dir=""
-for dir in "$USER_THEMES/$slug" "$SYSTEM_THEMES/$slug"; do
-  [[ -f $dir/colors.toml ]] && { current_dir=$dir; break; }
-done
+if [[ -n $slug && $slug != */* && $slug != .* ]]; then
+  for dir in "$USER_THEMES/$slug" "$SYSTEM_THEMES/$slug"; do
+    [[ -f $dir/colors.toml ]] && { current_dir=$dir; break; }
+  done
+fi
 if [[ -n $current_dir ]] && is_light "$current_dir" && set_dark; then
-  omarchy-notification-send -g 󰖔 "Dark theme: $(get theme)" "Light themes are switched off in ~/.config/omarchy/autotheme.json"
+  timeout 10 omarchy-notification-send -g 󰖔 "Dark theme: $(get theme)" "Light themes are switched off in ~/.config/omarchy/autotheme.json"
 fi
 
 today=$(date +%F)
-if [[ $(get dailyWallpaper) != false && $(cat "$STATE/wallpaper-date" 2>/dev/null) != "$today" ]]; then
+if [[ $(get dailyWallpaper) != false && $(stamp wallpaper-date) != "$today" ]]; then
   # The date is saved first: if it can't be, the wallpaper is left alone rather
   # than changed again every minute. A change that fails is tried again.
-  if save wallpaper-date "$today" 2>/dev/null; then
-    new_wallpaper || rm -f -- "$STATE/wallpaper-date"
+  if save wallpaper-date "$today"; then
+    new_wallpaper || forget wallpaper-date
   fi
 fi
 exit 0
